@@ -120,6 +120,7 @@ class ValidatorTests(unittest.TestCase):
             "choice asterisks backtracked": lambda: choice_matches("Answer" + "*" * 2_200 + "!", "A"),
             "choice spaces backtracked": lambda: choice_matches("Answer" + " " * 40_000 + "!", "A"),
             "bare boxed tail copied": lambda: extract_math_answer("\\boxed" * 110_000) != "\\boxed",
+            "answer line spaces backtracked": lambda: extract_math_answer("The answer is" + "\n" * 60_000) != "The answer is",
             "tokenizer tail copied": lambda: len(validators._tokenize_math("1 " * 150_000 + letters) or ()) != 150_001,
         }
         for name, run in cases.items():
@@ -209,6 +210,11 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(extract_math_answer("Steps\n#### 72\nextra"), "72")
         self.assertEqual(extract_math_answer("Therefore the final answer is 15"), "15")
         self.assertEqual(extract_math_answer("line 1\n99"), "99")
+        for text in ("The answer is: 42", "The final answer is: 42", "the answer is = 42", "The answer is : 42", "The answer is 42"):
+            self.assertEqual(extract_math_answer(text), "42", text)
+            self.assertTrue(math_equivalence_matches(text, "#### 42"), text)
+            self.assertFalse(math_equivalence_matches(text, "#### 43"), text)
+        self.assertTrue(math_equivalence_matches(r"The answer is: $\frac{3}{4}$", "0.75"))
         self.assertEqual(extract_math_answer("   "), "")
 
         self.assertTrue(math_equivalence_matches(r"\boxed{\frac{1}{2}}", "0.5"))
@@ -519,6 +525,12 @@ class GRPOTorchTests(TorchCase):
                     self.assertEqual(m["reward"], 0.5)
                     self.assertEqual(m["zero_var_skipped"], 0.0)
                     self.assertGreater(m["grad_norm"], 0.0)
+
+    def test_math_answer_after_a_colon_earns_reward(self) -> None:
+        m = self._run_with_replies("qwen3@3", {"validator": "math"}, ["The answer is: 4", "The answer is: 5"])
+        self.assertEqual(m["reward"], 0.5)
+        self.assertEqual(m["zero_var_skipped"], 0.0)
+        self.assertGreater(m["grad_norm"], 0.0)
 
     def test_unfinished_reasoning_earns_no_reward(self) -> None:
         for template, reply in (("qwen3.5@1", "#### 4\nwait"), ("qwen3@3", "<think>\n#### 4\nwait")):

@@ -47,7 +47,7 @@ _CHOICE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _BOXED_RE = re.compile(r"\\(?:boxed|fbox)\b")
 _BRACE_TOKEN_RE = re.compile(r"\\.|[{}]", re.DOTALL)
 _ANSWER_LINE_RE = re.compile(
-    r"(?:the\s+final\s+answer\s+is|final\s+answer\s*[:=]|the\s+answer\s+is|answer\s*[:=])\s*([^\r\n]+)",
+    r"(?:the\s+final\s+answer\s+is(?:\s*+[:=])?|final\s+answer\s*[:=]|the\s+answer\s+is(?:\s*+[:=])?|answer\s*[:=])\s*([^\r\n]+)",
     re.IGNORECASE,
 )
 _UNWRAP_CMD_RE = re.compile(
