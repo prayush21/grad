@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
-from .records import NATIVE_FIELDS, coerce_messages, coerce_scores, message, record_metadata
+from .records import NATIVE_FIELDS, coerce_messages, coerce_scores, message, record_metadata, turn_messages
 
 _SHAREGPT_ROLES: dict[str, str] = {
     "human": "user",
@@ -107,7 +107,7 @@ def normalize_sharegpt_messages(conversations: Any) -> list[dict[str, Any]]:
         turn = {**item, "role": role}
         if use_value and not _blank(value):
             turn["content"] = value
-        out.append(message(turn, role))
+        out.extend(turn_messages(turn, role))
     return out
 
 
