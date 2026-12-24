@@ -1952,12 +1952,31 @@ def _trajectory_reward(traj: Trajectory) -> float:
     return 0.0
 
 
+def _shared_prompt_key(traj: Trajectory) -> str:
+    """The conversation an attempt's final answer replies to. System messages are left out, so attempts
+    under two system prompts still compare, and so are tool call ids, which differ on every request."""
+    turns = []
+    for msg in traj.input.messages:
+        if msg.get("role") == "system":
+            continue
+        turn = {k: v for k, v in msg.items() if k != "tool_call_id"}
+        if isinstance(turn.get("tool_calls"), list):
+            turn["tool_calls"] = [{k: v for k, v in c.items() if k != "id"} if isinstance(c, Mapping) else c for c in turn["tool_calls"]]
+        turns.append(turn)
+    return json.dumps(turns, sort_keys=True, default=str)
+
+
 def to_dpo_pairs(
     trajectories: Sequence[Trajectory],
     *,
     min_margin: float = 0.2,
 ) -> list[PreferencePair]:
-    """Pair highest-reward vs lowest-reward attempts per ``task_id`` for :class:`DPORecipe`."""
+    """Pair highest-reward vs lowest-reward attempts per ``task_id`` for :class:`DPORecipe`.
+
+    Both answers of a pair must reply to the same conversation. Attempts whose earlier turns differ,
+    such as their own tool calls and results, are not paired with each other; a task with several
+    comparable sets yields the pair with the widest margin.
+    """
     by_task: dict[str, list[Trajectory]] = {}
     for traj in trajectories:
         if traj.failed or not traj.messages:
@@ -1966,9 +1985,13 @@ def to_dpo_pairs(
 
     pairs: list[PreferencePair] = []
     for task_key, group in by_task.items():
-        if len(group) < 2:
+        by_prompt: dict[str, list[Trajectory]] = {}
+        for traj in group:
+            by_prompt.setdefault(_shared_prompt_key(traj), []).append(traj)
+        comparable = [sorted(same, key=_trajectory_reward) for same in by_prompt.values() if len(same) > 1]
+        if not comparable:
             continue
-        ranked = sorted(group, key=_trajectory_reward)
+        ranked = max(comparable, key=lambda same: _trajectory_reward(same[-1]) - _trajectory_reward(same[0]))
         worst = ranked[0]
         best = ranked[-1]
         margin = _trajectory_reward(best) - _trajectory_reward(worst)

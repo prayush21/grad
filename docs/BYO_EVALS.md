@@ -192,7 +192,8 @@ from grad.recipes import DPORecipe, SFTRecipe
 # 1. SFT: keep only high-reward trajectories
 sft_records = to_sft_records(report.trajectories, min_reward=0.8)
 
-# 2. DPO: pair best vs worst attempt per task_id
+# 2. DPO: pair best vs worst attempt per task_id. Both must answer the same conversation, so
+#    attempts that made different tool calls are not paired.
 dpo_pairs = to_dpo_pairs(report.trajectories, min_margin=0.2)
 
 # 3. GRPO: group by task_id with group-normalized advantages

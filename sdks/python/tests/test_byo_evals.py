@@ -662,6 +662,39 @@ class ByoEvalAndConvertersTests(unittest.TestCase):
         self.assertGreater(q1_advs[0], 0.0)
         self.assertLess(q1_advs[1], 0.0)
 
+    def test_dpo_pairs_only_compare_answers_to_the_same_conversation(self) -> None:
+        def attempt(tool_result: str, answer: str, reward: float, system: str = "Use the tool.") -> Trajectory:
+            call_id = f"call_{answer}"  # providers generate a new id per request
+            call = {"id": call_id, "type": "function", "function": {"name": "weather", "arguments": '{"city": "Paris"}'}}
+            return Trajectory(
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": "Weather in Paris?"},
+                    {"role": "assistant", "content": None, "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": call_id, "content": tool_result},
+                    {"role": "assistant", "content": answer},
+                ],
+                task_id="paris",
+                reward=reward,
+            )
+
+        good, bad = attempt("18C", "It is 18C.", 1.0), attempt("timeout", "The tool timed out.", 0.0)
+        # The bad answer replies to a tool result the good attempt never saw.
+        self.assertEqual(to_dpo_pairs([good, bad]), [])
+
+        # Attempts that share the tool result still pair, whatever the other attempts did.
+        wrong, close = attempt("18C", "It is 81C.", 0.1), attempt("timeout", "No data.", 0.3)
+        (pair,) = to_dpo_pairs([good, bad, wrong, close])
+        self.assertEqual(pair.prompt, good.messages[:-1])
+        self.assertEqual((pair.chosen, pair.rejected), ([good.messages[-1]], [wrong.messages[-1]]))
+        self.assertEqual((pair.metadata or {})["margin"], 0.9)
+
+        # Attempts under another system prompt answer the same question.
+        variant = attempt("18C", "Dunno.", 0.0, system="Be brief.")
+        (pair,) = to_dpo_pairs([good, variant])
+        self.assertEqual(pair.prompt, good.messages[:-1])
+        self.assertEqual(pair.rejected, [variant.messages[-1]])
+
     def test_run_byo_eval_timeout_and_return_coercions(self) -> None:
         def slow_or_dict(task: dict[str, Any], rollout: RolloutSession) -> Any:
             if task["id"] == "slow":

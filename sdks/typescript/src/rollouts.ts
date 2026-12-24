@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 
+import { canonicalJson } from "./contracts.js";
 import type { ChatMessage, DatasetRecord } from "./generated/models.js";
 import type { Trajectory } from "./trajectory.js";
 
@@ -1460,6 +1461,28 @@ export const toSftRecords = (
     .map((t) => structuredClone(t));
 };
 
+// The conversation an attempt's final answer replies to. System messages are left out, so attempts
+// under two system prompts still compare, and so are tool call ids, which differ on every request.
+const sharedPromptKey = (t: Trajectory): string =>
+  canonicalJson(
+    splitMessages(t.messages ?? [])
+      .prompt.filter((m) => m.role !== "system")
+      .map(({ tool_call_id: _id, ...turn }) =>
+        Array.isArray(turn.tool_calls)
+          ? { ...turn, tool_calls: turn.tool_calls.map((call: Record<string, unknown>) => ({ ...call, id: undefined })) }
+          : turn,
+      ),
+  );
+
+const rewardMargin = (ranked: readonly Trajectory[]): number =>
+  (ranked[ranked.length - 1]?.scores.reward ?? 0) - (ranked[0]?.scores.reward ?? 0);
+
+/**
+ * Pairs the highest-reward and lowest-reward attempts per task. Both answers of a pair must reply to
+ * the same conversation: attempts whose earlier turns differ, such as their own tool calls and
+ * results, are not paired with each other. A task with several comparable sets yields the pair with
+ * the widest margin.
+ */
 export const toDpoPairs = (
   trajectories: readonly Trajectory[],
   options: { minMargin?: number } = {},
@@ -1482,12 +1505,23 @@ export const toDpoPairs = (
 
   const pairs: DpoPairRecord[] = [];
   for (const [taskKey, group] of byTask.entries()) {
-    if (group.length < 2) continue;
-    const ranked = [...group].sort((a, b) => (a.scores.reward ?? 0) - (b.scores.reward ?? 0));
+    const byPrompt = new Map<string, Trajectory[]>();
+    for (const t of group) {
+      const key = sharedPromptKey(t);
+      byPrompt.set(key, [...(byPrompt.get(key) ?? []), t]);
+    }
+
+    let ranked: Trajectory[] = [];
+    for (const same of byPrompt.values()) {
+      if (same.length < 2) continue;
+      const sorted = [...same].sort((a, b) => (a.scores.reward ?? 0) - (b.scores.reward ?? 0));
+      if (ranked.length === 0 || rewardMargin(sorted) > rewardMargin(ranked)) ranked = sorted;
+    }
+
     const worst = ranked[0];
     const best = ranked[ranked.length - 1];
     if (!worst || !best) continue;
-    const margin = (best.scores.reward ?? 0) - (worst.scores.reward ?? 0);
+    const margin = rewardMargin(ranked);
     if (margin < minMargin) continue;
     const bestSplit = splitMessages(best.messages ?? []);
     const worstSplit = splitMessages(worst.messages ?? []);

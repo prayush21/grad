@@ -513,6 +513,42 @@ describe("RolloutProxy & BYO evals", () => {
     expect(edgeReport.trajectories[3]?.metadata.finish_reason).toBe("error");
   });
 
+  it("toDpoPairs only compares answers to the same conversation", () => {
+    const attempt = (toolResult: string, answer: string, reward: number, system = "Use the tool.") => {
+      const callId = `call_${answer}`; // providers generate a new id per request
+      const session = startRollout({ taskId: "paris" });
+      session.addMessage({ role: "system", content: system });
+      session.addMessage({ role: "user", content: "Weather in Paris?" });
+      session.addMessage({
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: callId, type: "function", function: { name: "weather", arguments: '{"city":"Paris"}' } }],
+      });
+      session.addMessage({ role: "tool", tool_call_id: callId, content: toolResult });
+      session.addMessage({ role: "assistant", content: answer });
+      return session.finish({ reward });
+    };
+
+    const good = attempt("18C", "It is 18C.", 1);
+    const bad = attempt("timeout", "The tool timed out.", 0);
+    // The bad answer replies to a tool result the good attempt never saw.
+    expect(toDpoPairs([good, bad])).toEqual([]);
+
+    // Attempts that share the tool result still pair, whatever the other attempts did.
+    const wrong = attempt("18C", "It is 81C.", 0.1);
+    const close = attempt("timeout", "No data.", 0.3);
+    const pairs = toDpoPairs([good, bad, wrong, close]);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]?.prompt).toEqual(good.messages?.slice(0, -1));
+    expect(pairs[0]?.chosen).toEqual(good.messages?.slice(-1));
+    expect(pairs[0]?.rejected).toEqual(wrong.messages?.slice(-1));
+    expect(pairs[0]?.metadata?.margin).toBe(0.9);
+
+    // Attempts under another system prompt answer the same question.
+    const variant = attempt("18C", "Dunno.", 0, "Be brief.");
+    expect(toDpoPairs([good, variant])[0]?.rejected).toEqual(variant.messages?.slice(-1));
+  });
+
   it("RolloutSession.finish accepts arbitrary numeric metrics, groupId, and metadata.model", () => {
     const session = startRollout({ taskId: "task-default", model: "qwen/qwen3-8b" });
     session.addMessage({ role: "user", content: "What is 2+2?" });
