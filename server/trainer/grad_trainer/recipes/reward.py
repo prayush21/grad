@@ -130,7 +130,7 @@ class RewardTask(PooledLMTask):
         pairs, dropped = extract_pairs(pair_records)
         self.dropped += dropped
         items: list[dict[str, Any]] = []
-        for p, c, r, rid in pairs:
+        for p, c, r, rid, _ in pairs:
             try:
                 c_ids, c_media, c_trunc = self._encode_conversation(p + c, rid)
                 r_ids, r_media, r_trunc = self._encode_conversation(p + r, rid)

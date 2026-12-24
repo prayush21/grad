@@ -632,6 +632,32 @@ fn preference_groups_require_both_sides_and_scored_answers_require_a_target() {
 }
 
 #[test]
+fn dpo_estimates_include_the_tools_the_trainer_renders() {
+    let tools = json!([{"type":"function","function":{"name":"get_weather",
+        "description":"Current weather for a city","parameters":{"type":"object","properties":{}}}}]);
+    let tokens = |kind: &str, rows: &[Value]| {
+        plan(&request(json!({"kind":kind})), rows, 1).unwrap()["estimated_tokens"]
+            .as_u64()
+            .unwrap()
+    };
+    let pair = json!({"prompt":"Q","chosen":"yes","rejected":"no"});
+    let mut with_tools = pair.clone();
+    with_tools["tools"] = tools.clone();
+    let (plain, listed) = (
+        tokens("dpo", std::slice::from_ref(&pair)),
+        tokens("dpo", std::slice::from_ref(&with_tools)),
+    );
+    assert!(listed > plain, "{listed} <= {plain}");
+    assert_eq!(tokens("reward", &[pair]), tokens("reward", &[with_tools]));
+
+    // Either side of a trajectory pair can carry them.
+    let (chosen, rejected) = (trajectory("chosen", "Two"), trajectory("rejected", "One"));
+    let mut tooled = rejected.clone();
+    tooled["tools"] = tools;
+    assert!(tokens("dpo", &[chosen.clone(), tooled]) > tokens("dpo", &[chosen, rejected]));
+}
+
+#[test]
 fn preference_pairs_strip_a_repeated_prompt_before_estimation() {
     let req = request(json!({"kind":"dpo"}));
     let simple = json!({"prompt":"Q","chosen":"yes","rejected":"no"});

@@ -87,6 +87,21 @@ class DPOMathTests(TorchCase):
         with self.assertRaisesRegex(RecipeDataError, "assistant turns"):
             extract_pairs([{"prompt": "p", "chosen": [{"role": "user", "content": "x"}], "rejected": "r"}])
 
+    def test_pairs_carry_the_record_tools(self) -> None:
+        from grad_trainer.recipes.data import extract_pairs
+
+        tools = [{"type": "function", "function": {"name": "f"}}]
+        chosen, rejected = TRAJECTORIES[:2]
+        for name, records, expected in (
+            ("record", [{**PAIRS[0], "tools": tools}], tools),
+            ("none", PAIRS[:1], None),
+            ("chosen side", [{**chosen, "tools": tools}, rejected], tools),
+            ("rejected side", [chosen, {**rejected, "tools": tools}], tools),
+        ):
+            with self.subTest(name):
+                ((*_, got),), dropped = extract_pairs(records)
+                self.assertEqual((got, dropped), (expected, 0))
+
     def test_ultrafeedback_shared_prefix_pair_extraction(self) -> None:
         from grad_trainer.recipes.data import extract_pairs
 
@@ -116,6 +131,7 @@ class DPOMathTests(TorchCase):
                     [{"role": "assistant", "content": "Soft drops hit the glass"}],
                     [{"role": "assistant", "content": "Rain is wet."}],
                     "uf-single",
+                    None,
                 )
             ],
         )
@@ -154,6 +170,7 @@ class DPOMathTests(TorchCase):
                     [{"role": "assistant", "content": "DPO optimizes preferences directly."}],
                     [{"role": "assistant", "content": "I do not know."}],
                     "uf-multi",
+                    None,
                 )
             ],
         )
@@ -360,6 +377,20 @@ class DPOTrainingTests(TorchCase):
         out = run_recipe("dpo", {**CONFIG, "epochs": 1, "split": {"eval_fraction": 0.5, "seed": 9}}, TRAJECTORIES, self.tmpdir())
         self.assertEqual(out.eval_report["dropped_records"], 0)
         self.assertEqual(out.eval_report["train_pairs"] + out.eval_report["eval_pairs"], 6)
+
+    def test_record_tools_are_rendered_into_both_prompts(self) -> None:
+        from grad_trainer.config import parse_train_spec
+        from grad_trainer.recipes.dpo import DPOTask
+
+        tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}}}]
+        records = [{**PAIRS[0], "tools": tools}, PAIRS[1]]
+        task = DPOTask(parse_train_spec("dpo", CONFIG), records, [], self.tmpdir())
+        with_tools, without = task.train_pairs
+        for ids, trained in with_tools:
+            self.assertIn("get_weather", task.tokenizer.decode(list(ids)))
+            self.assertNotIn("get_weather", task.tokenizer.decode([t for t, m in zip(ids, trained) if m]))
+        for ids, _ in without:
+            self.assertNotIn("<tools>", task.tokenizer.decode(list(ids)))
 
     def test_errors_and_null_eval(self) -> None:
         with self.assertRaisesRegex(RecipeDataError, "preference pairs"):

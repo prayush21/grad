@@ -10,8 +10,8 @@ from ..errors import RecipeDataError
 
 TRAJECTORY_SCHEMA = "grad.trajectory/1"
 
-# (prompt, chosen, rejected, record or group id)
-Pair = tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], str]
+# (prompt, chosen, rejected, record or group id, tools)
+Pair = tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], str, list[dict[str, Any]] | None]
 
 
 def record_id(rec: dict[str, Any], index: int) -> str:
@@ -180,7 +180,7 @@ def _completion(value: Any) -> list[dict[str, Any]]:
 
 
 def extract_pairs(records: Iterable[dict[str, Any]]) -> tuple[list[Pair], int]:
-    """Build (prompt, chosen, rejected, id) pairs. Returns pairs and the count of dropped rows."""
+    """Build (prompt, chosen, rejected, id, tools) pairs. Returns pairs and the count of dropped rows."""
     dropped = [0]
     pairs = list(iter_pairs(records, dropped))
     return pairs, dropped[0]
@@ -193,7 +193,7 @@ def iter_pairs(records: Iterable[dict[str, Any]], dropped: list[int]) -> Iterato
     groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
     def valid(pair: Pair) -> Pair | None:
-        prompt, chosen, rejected, _ = pair
+        prompt, chosen, rejected, _, _ = pair
         if not prompt or not chosen or not rejected or chosen == rejected:
             dropped[0] += 1
             return None
@@ -217,7 +217,7 @@ def iter_pairs(records: Iterable[dict[str, Any]], dropped: list[int]) -> Iterato
         else:
             shared = common_prefix(chosen, rejected)
             prompt, chosen, rejected = chosen[:shared], chosen[shared:], rejected[shared:]
-        if (pair := valid((prompt, _completion(chosen), _completion(rejected), rid))) is not None:
+        if (pair := valid((prompt, _completion(chosen), _completion(rejected), rid, rec.get("tools")))) is not None:
             yield pair
 
     for group_id, sides in sorted(groups.items()):
@@ -226,10 +226,11 @@ def iter_pairs(records: Iterable[dict[str, Any]], dropped: list[int]) -> Iterato
             continue
         prompt, chosen = trajectory_messages(sides["chosen"][0])
         for rej in sides["rejected"]:
+            tools = sides["chosen"][0].get("tools") or rej.get("tools")
             rej_prompt, rejected = trajectory_messages(rej)
             if rej_prompt != prompt:
                 raise RecipeDataError(f"Preference group '{group_id}' has different prompts on each side.")
-            if (pair := valid((prompt, _completion(chosen), _completion(rejected), group_id))) is not None:
+            if (pair := valid((prompt, _completion(chosen), _completion(rejected), group_id, tools))) is not None:
                 yield pair
 
 

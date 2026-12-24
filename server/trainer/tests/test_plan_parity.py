@@ -41,6 +41,16 @@ PAIRS = [
     }
     for i, r in enumerate(TRACES)
 ]
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "lookup_order",
+            "description": "Look up an order by its id",
+            "parameters": {"type": "object", "properties": {"order_id": {"type": "string"}}, "required": ["order_id"]},
+        },
+    }
+]
 ULTRAFEEDBACK_PAIRS = [
     {
         "id": f"uf{i}",
@@ -109,6 +119,7 @@ CASES = [
     case("sft-epochs", {"kind": "sft", "epochs": 3, "batch_size": 16}, CHAT),
     case("s-dpo", {"kind": "dpo"}, PAIRS[:40]),
     case("dpo-ultrafeedback", {"kind": "dpo"}, ULTRAFEEDBACK_PAIRS[:40]),
+    case("dpo-tools", {"kind": "dpo"}, [{**r, "tools": TOOLS} for r in PAIRS[:40]]),
     case("dpo-epochs", {"kind": "dpo", "epochs": 2, "batch_size": 16}, PAIRS),
     case("s-router", {"kind": "router", "rubric": "resolved"}, CHAT),
     case("reward", {"kind": "reward"}, PAIRS[:40]),

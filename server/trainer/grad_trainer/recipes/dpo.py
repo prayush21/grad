@@ -17,6 +17,8 @@ where ``logp`` sums log-probabilities over the completion tokens. Accepted recor
   leading messages of ``chosen``/``rejected`` form the prompt.
 - ``grad.trajectory/1`` records sharing a ``group_id`` with ``role: "chosen" | "rejected"``.
 
+A record's ``tools`` are rendered into both sides' prompts, as in SFT.
+
 Pairs always stay on the same side of the split (``by_session`` is applied ``by_group``).
 """
 
@@ -132,10 +134,16 @@ class DPOTask(TorchTask):
                 self._score_reference("train", self.train_pairs, self.train_media)
                 self._score_reference("eval", self.eval_pairs, self.eval_media)
 
-    def _render_side(self, prompt: list[dict[str, Any]], completion: list[dict[str, Any]], rid: str) -> Any:
+    def _render_side(
+        self,
+        prompt: list[dict[str, Any]],
+        completion: list[dict[str, Any]],
+        rid: str,
+        tools: list[dict[str, Any]] | None,
+    ) -> Any:
         messages = [{**m, "train": False} if m.get("role") == "assistant" else dict(m) for m in prompt]
         messages += [{**m, "train": True} for m in completion]
-        return self.render(messages, rid)
+        return self.render(messages, rid, tools=tools)
 
     def _encode_all(
         self, pairs: Iterable[Pair]
@@ -160,9 +168,9 @@ class DPOTask(TorchTask):
                 media_out.append(((), ()))
             text_rendered.clear()
 
-        for prompt, chosen, rejected, rid in pairs:
-            c_ren = self._render_side(prompt, chosen, rid)
-            r_ren = self._render_side(prompt, rejected, rid)
+        for prompt, chosen, rejected, rid, tools in pairs:
+            c_ren = self._render_side(prompt, chosen, rid, tools)
+            r_ren = self._render_side(prompt, rejected, rid, tools)
             if c_ren.media or r_ren.media:
                 flush_text()
                 try:

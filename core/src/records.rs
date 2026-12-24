@@ -315,6 +315,19 @@ fn pair(r: &Value) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     (prompt, chosen[n..].to_vec(), rejected[n..].to_vec())
 }
 
+/// The tools the DPO trainer renders into a pair's prompts: the first side's that has any.
+/// Reward models render none, like the documented `reward_bundle` loader.
+fn pair_tools<'a>(recipe: &Recipe, sides: &[&'a Value]) -> &'a [Value] {
+    if recipe.kind != "dpo" {
+        return &[];
+    }
+    sides
+        .iter()
+        .map(|r| array(&r["tools"]))
+        .find(|tools| !tools.is_empty())
+        .unwrap_or_default()
+}
+
 #[derive(Default)]
 pub struct Counts {
     pub items: usize,
@@ -361,6 +374,7 @@ impl Counts {
         prompt: &[Value],
         a: &[Value],
         b: &[Value],
+        tools: &[Value],
         eval: bool,
     ) -> Result<()> {
         if prompt.is_empty() || a.is_empty() || b.is_empty() || a == b {
@@ -368,7 +382,7 @@ impl Counts {
         }
         self.items += usize::from(!eval);
         for side in [a, b] {
-            self.add(render.chat(&[prompt, side].concat(), &[])?, eval);
+            self.add(render.chat(&[prompt, side].concat(), tools)?, eval);
         }
         Ok(())
     }
@@ -514,7 +528,7 @@ pub fn measure(
                         || (r["chosen"].is_array() && r["rejected"].is_array()))
                 {
                     let (p, a, b) = pair(r);
-                    counts.preference(&render, &p, &a, &b, eval)?;
+                    counts.preference(&render, &p, &a, &b, pair_tools(recipe, &[r]), eval)?;
                     None
                 } else if let Some(score) =
                     recipe.rubric.as_ref().and_then(|k| r["scores"][k].as_f64())
@@ -661,6 +675,7 @@ pub fn measure(
                         array(&winner["input"]["messages"]),
                         array(&winner["output"]["turns"]),
                         array(&loser["output"]["turns"]),
+                        pair_tools(recipe, &[winner, loser]),
                         eval,
                     )?;
                 }
