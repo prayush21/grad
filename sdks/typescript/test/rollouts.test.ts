@@ -549,6 +549,37 @@ describe("RolloutProxy & BYO evals", () => {
     expect(toDpoPairs([good, variant])[0]?.rejected).toEqual(variant.messages?.slice(-1));
   });
 
+  it("toDpoPairs matches tool calls by position and value", () => {
+    const attempt = (
+      ids: readonly [string, string],
+      results: readonly [string, string],
+      reward: number,
+      args = '{"city": "Paris"}',
+      content: string | null = null,
+    ) => {
+      const session = startRollout({ taskId: "t" });
+      session.addMessage({ role: "user", content: "Weather?" });
+      session.addMessage({
+        role: "assistant",
+        content,
+        tool_calls: ids.map((id) => ({ id, type: "function", function: { name: "weather", arguments: args } })),
+      });
+      session.addMessage({ role: "tool", tool_call_id: results[0], content: "18C" });
+      session.addMessage({ role: "tool", tool_call_id: results[1], content: "21C" });
+      session.addMessage({ role: "assistant", content: `Answer ${reward}` });
+      return session.finish({ reward });
+    };
+
+    const good = attempt(["a", "b"], ["a", "b"], 1);
+    // Same calls, written differently: JSON spacing, and "" instead of null for no text.
+    expect(toDpoPairs([good, attempt(["c", "d"], ["c", "d"], 0, '{"city":"Paris"}', "")])).toHaveLength(1);
+    // The same results, answering the other call.
+    expect(toDpoPairs([good, attempt(["c", "d"], ["d", "c"], 0)])).toEqual([]);
+    // Arguments that aren't JSON still compare.
+    const cut = '{"city": "Pa';
+    expect(toDpoPairs([attempt(["x", "y"], ["x", "y"], 1, cut), attempt(["z", "w"], ["z", "w"], 0, cut)])).toHaveLength(1);
+  });
+
   it("RolloutSession.finish accepts arbitrary numeric metrics, groupId, and metadata.model", () => {
     const session = startRollout({ taskId: "task-default", model: "qwen/qwen3-8b" });
     session.addMessage({ role: "user", content: "What is 2+2?" });

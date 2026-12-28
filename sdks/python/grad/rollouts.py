@@ -1954,14 +1954,34 @@ def _trajectory_reward(traj: Trajectory) -> float:
 
 def _shared_prompt_key(traj: Trajectory) -> str:
     """The conversation an attempt's final answer replies to. System messages are left out, so attempts
-    under two system prompts still compare, and so are tool call ids, which differ on every request."""
+    under two system prompts still compare. Tool call ids differ on every request, so each is replaced
+    by its position, and a call's JSON arguments compare by value."""
+    positions: dict[str, int] = {}
+
+    def position(call_id: Any) -> int:
+        return positions.setdefault(str(call_id), len(positions))
+
+    def call_key(call: Any) -> Any:
+        if not isinstance(call, Mapping):
+            return call
+        out = {**call, "id": position(call["id"])} if call.get("id") else dict(call)
+        fn = call.get("function")
+        if isinstance(fn, Mapping) and isinstance(fn.get("arguments"), str):
+            try:
+                out["function"] = {**fn, "arguments": json.loads(fn["arguments"])}
+            except ValueError:
+                pass  # compared as text
+        return out
+
     turns = []
     for msg in traj.input.messages:
         if msg.get("role") == "system":
             continue
-        turn = {k: v for k, v in msg.items() if k != "tool_call_id"}
-        if isinstance(turn.get("tool_calls"), list):
-            turn["tool_calls"] = [{k: v for k, v in c.items() if k != "id"} if isinstance(c, Mapping) else c for c in turn["tool_calls"]]
+        turn = {**msg, "content": msg.get("content") or ""}  # a call without text has null or ""
+        if msg.get("tool_call_id"):
+            turn["tool_call_id"] = position(msg["tool_call_id"])
+        if isinstance(msg.get("tool_calls"), list):
+            turn["tool_calls"] = [call_key(c) for c in msg["tool_calls"]]
         turns.append(turn)
     return json.dumps(turns, sort_keys=True, default=str)
 

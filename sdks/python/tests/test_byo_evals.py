@@ -695,6 +695,32 @@ class ByoEvalAndConvertersTests(unittest.TestCase):
         self.assertEqual(pair.prompt, good.messages[:-1])
         self.assertEqual(pair.rejected, [variant.messages[-1]])
 
+    def test_dpo_pairs_match_tool_calls_by_position_and_value(self) -> None:
+        def attempt(ids: tuple[str, str], results: tuple[str, str], answer: str, reward: float, args: str, content: str | None) -> Trajectory:
+            calls = [{"id": i, "type": "function", "function": {"name": "weather", "arguments": args}} for i in ids]
+            return Trajectory(
+                messages=[
+                    {"role": "user", "content": "Weather?"},
+                    {"role": "assistant", "content": content, "tool_calls": calls},
+                    {"role": "tool", "tool_call_id": results[0], "content": "18C"},
+                    {"role": "tool", "tool_call_id": results[1], "content": "21C"},
+                    {"role": "assistant", "content": answer},
+                ],
+                task_id="t",
+                reward=reward,
+            )
+
+        good = attempt(("a", "b"), ("a", "b"), "Good.", 1.0, '{"city": "Paris"}', None)
+        # Same calls, written differently: JSON spacing, and "" instead of null for no text.
+        same = attempt(("c", "d"), ("c", "d"), "Bad.", 0.0, '{"city":"Paris"}', "")
+        self.assertEqual(len(to_dpo_pairs([good, same])), 1)
+        # The same results, answering the other call.
+        swapped = attempt(("c", "d"), ("d", "c"), "Bad.", 0.0, '{"city": "Paris"}', None)
+        self.assertEqual(to_dpo_pairs([good, swapped]), [])
+        # Arguments that aren't JSON still compare.
+        cut = [attempt((i, i + "2"), (i, i + "2"), i, r, '{"city": "Pa', None) for i, r in (("x", 1.0), ("y", 0.0))]
+        self.assertEqual(len(to_dpo_pairs(cut)), 1)
+
     def test_run_byo_eval_timeout_and_return_coercions(self) -> None:
         def slow_or_dict(task: dict[str, Any], rollout: RolloutSession) -> Any:
             if task["id"] == "slow":

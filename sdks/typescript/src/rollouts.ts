@@ -1461,18 +1461,50 @@ export const toSftRecords = (
     .map((t) => structuredClone(t));
 };
 
+// Arguments compare by value; text that isn't JSON compares as it is.
+const parsedArguments = (args: unknown): unknown => {
+  if (typeof args !== "string") return args;
+  try {
+    return JSON.parse(args) as unknown;
+  } catch {
+    return args;
+  }
+};
+
 // The conversation an attempt's final answer replies to. System messages are left out, so attempts
-// under two system prompts still compare, and so are tool call ids, which differ on every request.
-const sharedPromptKey = (t: Trajectory): string =>
-  canonicalJson(
+// under two system prompts still compare. Tool call ids differ on every request, so each is replaced
+// by its position, and a call's JSON arguments compare by value.
+const sharedPromptKey = (t: Trajectory): string => {
+  const positions = new Map<string, number>();
+  const position = (id: unknown): number => {
+    const key = String(id);
+    const known = positions.get(key) ?? positions.size;
+    positions.set(key, known);
+    return known;
+  };
+
+  const callKey = (call: Record<string, unknown>): Record<string, unknown> => {
+    const fn = call.function as Record<string, unknown> | undefined;
+    return {
+      ...call,
+      ...(call.id ? { id: position(call.id) } : {}),
+      ...(fn && typeof fn === "object" ? { function: { ...fn, arguments: parsedArguments(fn.arguments) } } : {}),
+    };
+  };
+
+  return canonicalJson(
     splitMessages(t.messages ?? [])
       .prompt.filter((m) => m.role !== "system")
-      .map(({ tool_call_id: _id, ...turn }) =>
-        Array.isArray(turn.tool_calls)
-          ? { ...turn, tool_calls: turn.tool_calls.map((call: Record<string, unknown>) => ({ ...call, id: undefined })) }
-          : turn,
-      ),
+      .map((m) => ({
+        ...m,
+        content: m.content || "", // a call without text has null or ""
+        ...(m.tool_call_id ? { tool_call_id: position(m.tool_call_id) } : {}),
+        ...(Array.isArray(m.tool_calls)
+          ? { tool_calls: m.tool_calls.map((call) => callKey(call as Record<string, unknown>)) }
+          : {}),
+      })),
   );
+};
 
 const rewardMargin = (ranked: readonly Trajectory[]): number =>
   (ranked[ranked.length - 1]?.scores.reward ?? 0) - (ranked[0]?.scores.reward ?? 0);
