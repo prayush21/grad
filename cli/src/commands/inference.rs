@@ -1,14 +1,15 @@
 //! CLI orchestration for the inference catalog and one-shot generation.
 mod bridge;
-mod catalog;
+pub(super) mod catalog;
 mod cloud;
 mod connection;
 mod local;
 mod sessions;
 pub(crate) mod target;
+mod workspace;
 
 use super::{auth, data, Ctx};
-use crate::cli::{DownloadArgs, InferArgs, ModelsCmd, TargetArgs};
+use crate::cli::{ComputeArgs, DownloadArgs, InferArgs, ModelsCmd};
 use crate::native::{ModelRef, Usage};
 use crate::output::{CliError, CliResult};
 use catalog::canonical;
@@ -36,22 +37,40 @@ struct Answer {
     usage: serde_json::Value,
 }
 
-pub async fn capabilities(ctx: &Ctx, args: &TargetArgs, model: Option<String>) -> CliResult {
+pub async fn capabilities(ctx: &Ctx, args: &ComputeArgs, model: Option<String>) -> CliResult {
     let target = target::current(ctx, args)?.generation()?;
     catalog::inspect(ctx, target, model, None, None).await
 }
 
 pub async fn models(ctx: &Ctx, action: ModelsCmd) -> CliResult {
     let report = match action {
+        ModelsCmd::Use { model } => return crate::native::library::use_version(ctx, &model),
+        ModelsCmd::Add { name, bundle } => {
+            return crate::direct::register(ctx, &name, &bundle).await
+        }
         ModelsCmd::List { target, recipe } => {
-            if !target.local && !target.cloud {
+            if target.selected().is_none() {
                 return data::list_models(ctx, recipe).await;
             }
             let resolved = target::current(ctx, &target)?;
             return catalog::inspect(ctx, resolved, None, None, recipe).await;
         }
         ModelsCmd::Get { target, model } => {
-            if !target.local && !target.cloud {
+            if target.selected().is_none() {
+                if !model.contains('/') {
+                    if crate::local::selected(&ctx.global)?
+                        && (model.contains('@') || crate::native::library::resolve(&model).is_ok())
+                    {
+                        return catalog::inspect(ctx, Target::Local, Some(model), None, None).await;
+                    }
+                    if model.contains('@')
+                        || crate::direct::tracking::workspace(&ctx.client_sync()?).is_some()
+                    {
+                        return ctx
+                            .out
+                            .done(&workspace::show(ctx, &ctx.client().await?, &model).await?);
+                    }
+                }
                 return data::get_model(ctx, model.trim().to_owned()).await;
             }
             let resolved = target::current(ctx, &target)?;
@@ -62,11 +81,24 @@ pub async fn models(ctx: &Ctx, action: ModelsCmd) -> CliResult {
             return catalog::inspect(ctx, resolved, None, Some(query), None).await;
         }
         ModelsCmd::Pull { model, download } => {
-            local::pull(ctx, canonical(&model)?, download).await?
+            local::pull(
+                ctx,
+                workspace::pull(ctx, &model, &download).await?,
+                download,
+            )
+            .await?
         }
         ModelsCmd::Recommend {} => local::recommend(ctx).await?,
+        ModelsCmd::Remove { model, yes } if !model.contains('/') => {
+            let artifact = crate::native::library::resolve(&model)?;
+            return crate::native::bundle::cleanup(ctx, &artifact, yes).await;
+        }
         ModelsCmd::Remove { model, yes } => {
-            local::cleanup(ctx, Some(canonical(&model)?), yes).await?
+            let mut report = local::cleanup(ctx, Some(canonical(&model)?), yes).await?;
+            report
+                .summary
+                .push_str(". Run grad models prune to preview obsolete revisions.");
+            report
         }
         ModelsCmd::Prune { yes } => local::cleanup(ctx, None, yes).await?,
     };
@@ -76,23 +108,65 @@ pub async fn models(ctx: &Ctx, action: ModelsCmd) -> CliResult {
 fn model_ref(raw: &str) -> CliResult<ModelRef> {
     match ModelRef::file(raw)? {
         Some(file) => Ok(file),
+        None if !raw.contains('/') => {
+            let artifact = crate::native::library::resolve(raw)?;
+            if artifact.size_bytes == 0 {
+                return Err(CliError::general("missing_bundle", format!("The bundle for {} is missing. Restore the original file or select another version with grad models use.", artifact.id)));
+            }
+            let id = if raw.contains('@') {
+                artifact.id.clone()
+            } else {
+                artifact.name.clone()
+            };
+            Ok(ModelRef::Trained {
+                id,
+                artifact: Box::new(artifact),
+            })
+        }
         None => Ok(ModelRef::Catalog(canonical(raw)?)),
     }
 }
 
+#[cfg(unix)]
+pub async fn optimize(
+    ctx: &Ctx,
+    id: &str,
+    quant: Option<crate::cli::Quantization>,
+    context: Option<u32>,
+    training: bool,
+) -> CliResult {
+    if training {
+        return crate::direct::calibrate(ctx, &canonical(id)?).await;
+    }
+    crate::native::optimize(ctx, model_ref(id)?, quant, context).await
+}
+
 pub async fn infer(ctx: &Ctx, args: InferArgs) -> CliResult {
-    let model = model_ref(&args.model)?;
     if !(0.0..=2.0).contains(&args.temperature) {
         return Err(CliError::usage("Temperature must be between 0 and 2"));
     }
     let target = target::current(ctx, &args.target)?.generation()?;
-    let route = Route::resolve(target, &model, &args.download)?;
-    let prompt = read_prompt(args.prompt).await?;
-    let answer = if target == Target::Local && local::legacy(model.id(), &args.download)? {
+    // Validate the target first. A local workspace lookup may download
+    // gigabytes, so it must wait for a valid prompt.
+    let mut prompt = args.prompt;
+    let input = if target == Target::Local {
+        Some(read_prompt(prompt.take()).await?)
+    } else {
+        None
+    };
+    let route = Route::resolve(ctx, target, &args.model, &args.download, false).await?;
+    let id = route.id().to_owned();
+    let prompt = match input {
+        Some(s) => s,
+        None => read_prompt(prompt).await?,
+    };
+    let answer = if matches!(&route, Route::Local(ModelRef::Catalog(_), _))
+        && local::legacy(&id, &args.download)?
+    {
         local::legacy_generate(
             ctx,
             Generation {
-                model: model.id().to_owned(),
+                model: id,
                 prompt,
                 temperature: args.temperature,
                 max_tokens: args.max_tokens,
@@ -108,7 +182,7 @@ pub async fn infer(ctx: &Ctx, args: InferArgs) -> CliResult {
         });
         route
             .run(ctx, Usage::Text, async |connection| {
-                connection.complete(model.id(), body).await
+                connection.complete(&id, body).await
             })
             .await?
     };

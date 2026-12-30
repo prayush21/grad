@@ -1128,6 +1128,11 @@ pub fn extract_command_meta(cmd: &Command, global: &Global) -> CommandMeta {
             skip_telemetry: true,
             ..Default::default()
         },
+        #[cfg(unix)]
+        Command::Optimize { .. } => CommandMeta {
+            skip_telemetry: true,
+            ..Default::default()
+        },
         Command::Models { action } => CommandMeta {
             command: match action {
                 ModelsCmd::List { .. } => "models list",
@@ -1317,6 +1322,16 @@ pub fn extract_command_meta(cmd: &Command, global: &Global) -> CommandMeta {
             command_group: "train",
             ..Default::default()
         },
+        Command::Compute { .. } => CommandMeta {
+            command: "compute list",
+            command_group: "train",
+            ..Default::default()
+        },
+        Command::Worker { .. } => CommandMeta {
+            command: "worker",
+            command_group: "train",
+            ..Default::default()
+        },
         Command::Train(a) => CommandMeta {
             command: if a.plan { "train plan" } else { "train" },
             command_group: "train",
@@ -1342,6 +1357,16 @@ pub fn extract_command_meta(cmd: &Command, global: &Global) -> CommandMeta {
                 wait: Some(a.wait),
                 has_max_cost: Some(a.spec.max_cost_usd.is_some()),
                 has_trainfile: Some(a.spec.file.is_some()),
+                ..Default::default()
+            },
+            RunsCmd::Import { .. } => CommandMeta {
+                command: "runs import",
+                command_group: "train",
+                ..Default::default()
+            },
+            RunsCmd::Sync { .. } => CommandMeta {
+                command: "runs sync",
+                command_group: "train",
                 ..Default::default()
             },
             RunsCmd::List { .. } => CommandMeta {
@@ -1594,6 +1619,7 @@ pub fn extract_command_meta(cmd: &Command, global: &Global) -> CommandMeta {
         },
         Command::Checkpoints { action } => CommandMeta {
             command: match action {
+                CheckpointsCmd::Restore { .. } => "checkpoints restore",
                 CheckpointsCmd::Get { .. } => "checkpoints get",
                 CheckpointsCmd::View { .. } => "checkpoints view",
                 CheckpointsCmd::Update { .. } => "checkpoints update",
@@ -1659,7 +1685,7 @@ pub fn extract_command_meta(cmd: &Command, global: &Global) -> CommandMeta {
             command_group: "ui",
             ..Default::default()
         },
-        Command::Doctor => CommandMeta {
+        Command::Doctor { .. } => CommandMeta {
             command: "doctor",
             command_group: "local",
             ..Default::default()

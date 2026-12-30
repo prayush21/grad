@@ -17,7 +17,8 @@ where ``logp`` sums log-probabilities over the completion tokens. Accepted recor
   leading messages of ``chosen``/``rejected`` form the prompt.
 - ``grad.trajectory/1`` records sharing a ``group_id`` with ``role: "chosen" | "rejected"``.
 
-A record's ``tools`` are rendered into both sides' prompts, as in SFT.
+A record's ``tools`` are rendered into both sides' prompts, as in SFT. Runs resumed from
+an older rule (before ``auto@5``) keep training without them.
 
 Pairs always stay on the same side of the split (``by_session`` is applied ``by_group``).
 """
@@ -110,8 +111,12 @@ class DPOTask(TorchTask):
         self.dropped = 0  # _encode_all adds pairs with nothing left to train
         dropped = [0]
         with setup_step("tokenize"):
-            self.train_pairs, self.train_media = self._encode_all(iter_pairs(train, dropped))
-            self.eval_pairs, self.eval_media = self._encode_all(iter_pairs(held_out, dropped))
+            self.train_pairs, self.train_media = self._encode_all(
+                iter_pairs(train, dropped, rule_version=spec.rule_version)
+            )
+            self.eval_pairs, self.eval_media = self._encode_all(
+                iter_pairs(held_out, dropped, rule_version=spec.rule_version)
+            )
         self.dropped += dropped[0]
         if not self.train_pairs:
             raise RecipeDataError(

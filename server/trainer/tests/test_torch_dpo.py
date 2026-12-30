@@ -88,7 +88,7 @@ class DPOMathTests(TorchCase):
             extract_pairs([{"prompt": "p", "chosen": [{"role": "user", "content": "x"}], "rejected": "r"}])
 
     def test_pairs_carry_the_record_tools(self) -> None:
-        from grad_trainer.recipes.data import extract_pairs
+        from grad_trainer.recipes.data import iter_pairs
 
         tools = [{"type": "function", "function": {"name": "f"}}]
         chosen, rejected = TRAJECTORIES[:2]
@@ -99,8 +99,12 @@ class DPOMathTests(TorchCase):
             ("rejected side", [chosen, {**rejected, "tools": tools}], tools),
         ):
             with self.subTest(name):
-                ((*_, got),), dropped = extract_pairs(records)
-                self.assertEqual((got, dropped), (expected, 0))
+                dropped = [0]
+                ((*_, got),) = iter_pairs(records, dropped, rule_version="auto@5")
+                self.assertEqual((got, dropped), (expected, [0]))
+                # A run saved under an older rule keeps the prompts it started with.
+                ((*_, got),) = iter_pairs(records, [0], rule_version="auto@2")
+                self.assertIsNone(got)
 
     def test_ultrafeedback_shared_prefix_pair_extraction(self) -> None:
         from grad_trainer.recipes.data import extract_pairs
@@ -384,7 +388,7 @@ class DPOTrainingTests(TorchCase):
 
         tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}}}]
         records = [{**PAIRS[0], "tools": tools}, PAIRS[1]]
-        task = DPOTask(parse_train_spec("dpo", CONFIG), records, [], self.tmpdir())
+        task = DPOTask(parse_train_spec("dpo", {**CONFIG, "rule_version": "auto@5"}), records, [], self.tmpdir())
         with_tools, without = task.train_pairs
         for ids, trained in with_tools:
             self.assertIn("get_weather", task.tokenizer.decode(list(ids)))
